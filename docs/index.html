@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="双目三维相机动画介绍：实时彩色点云、棋盘采样、逐对验收和测深对比。">
+<meta name="theme-color" content="#0a171b">
+<title>双目三维相机 · 动画介绍</title>
+<style>
+:root{color-scheme:dark;--bg:#0a171b;--card:#10262b;--line:#244047;--mint:#83e6c5;--cream:#f0f1dd;--muted:#b1c7c3}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% 0,#1a3737,var(--bg) 50%);color:var(--cream);font:16px/1.55 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:28px clamp(16px,4vw,54px) 32px}
+header,.foot,.controls{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{padding:2px 0 24px;border-bottom:1px solid var(--line)}header strong{font-size:1.05rem;letter-spacing:.03em}
+a,button{color:inherit;font:inherit}a{text-underline-offset:4px}button{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:.58rem .85rem;cursor:pointer}a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid #f8c47b;outline-offset:3px}
+.repo{background:var(--mint);color:#0b2627;border-radius:9px;font-weight:700;padding:.6rem 1rem;text-decoration:none;white-space:nowrap}
+.overview{display:grid;grid-template-columns:1fr minmax(240px,40%);align-items:end;gap:24px;padding:25px 0 17px}
+h1{font-size:clamp(2rem,5.2vw,4.6rem);line-height:1.03;margin:.25rem 0 .3rem;letter-spacing:-.055em}
+h2{font-size:1.3rem;line-height:1.3;margin:0 0 5px;color:var(--mint)}p{margin:0;color:var(--muted)}.summary{min-height:82px}
+figure{margin:0;border:1px solid var(--line);border-radius:17px;overflow:hidden;background:#0d2025}
+canvas{display:block;width:100%;aspect-ratio:960 / 430}
+.controls{padding:11px 14px;border-top:1px solid var(--line)}.controls input{flex:1;min-width:30px;accent-color:var(--mint)}.controls output{min-width:8ch;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted);font-size:.88rem}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:13px 0}nav button{color:var(--muted);text-align:left}nav button[aria-current="step"]{border-color:var(--mint);color:var(--cream);background:#1c3b3b}
+.foot{border-top:1px solid var(--line);padding-top:13px;margin-top:17px;font-size:.84rem;color:var(--muted)}.foot a{color:var(--mint)}
+@media(max-width:650px){.overview{grid-template-columns:1fr;gap:10px}.summary{min-height:0}nav{grid-template-columns:repeat(2,1fr)}header{padding-bottom:13px}.foot{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>视觉实验工作台 · 双目三维相机</strong><a class="repo" href="https://github.com/Zhenggen-deng/stereo-3d-camera">GitHub 源码 ↗</a></header>
+  <section class="overview" aria-label="动画章节">
+    <h1>两张图，<br>看见三维。</h1>
+    <div class="summary"><h2 id="chapter"></h2><p id="explanation"></p></div>
+  </section>
+  <figure>
+    <canvas id="screen" width="960" height="430" role="img" aria-label="双目三维、采样、逐对验收和测量的示意动画"></canvas>
+    <div class="controls"><button id="play">播放</button><input id="seek" type="range" min="0" max="32" step=".1" value="0" aria-label="播放进度"><output id="time">0:00 / 0:32</output></div>
+  </figure>
+  <nav aria-label="跳转到章节">
+    <button data-chapter="0">实时三维</button><button data-chapter="1">标定动画</button><button data-chapter="2">逐对验收</button><button data-chapter="3">精度验证</button>
+  </nav>
+  <div class="foot"><span>动画使用示意数据。实机精度由独立验收和测量确定。</span><a href="https://github.com/Zhenggen-deng/stereo-3d-camera#运行">查看安装与操作说明 ↗</a></div>
+</main>
+<script>
+const screen = document.querySelector('#screen');
+const context = screen.getContext('2d');
+const play = document.querySelector('#play');
+const seek = document.querySelector('#seek');
+const timeLabel = document.querySelector('#time');
+const chapterLabel = document.querySelector('#chapter');
+const explanation = document.querySelector('#explanation');
+const tabs = [...document.querySelectorAll('[data-chapter]')];
+const mint = '#83e6c5', white = '#f0f1dd', dim = '#b1c7c3', amber = '#f9c27d', red = '#ff9b94';
+const chapters = [
+  ['实时彩色、深度与点云','左右画面对齐后匹配视差，再转成深度和 XYZ。可以边拍边看，拖动旋转点云。'],
+  ['棋盘怎么摆，动画演给你看','先覆盖不同位置，再换倾角和距离。宽度偏小会提示靠近，留出一对图做校正检查。'],
+  ['每一对为什么过，点开就知道','采样角点、单目内参、双目外参、校正验收逐项显示。整轮用新拍的独立棋盘图验收。'],
+  ['几何验收到手之后，再量毫米','可用已知距离测试测深偏差，也能让双目与 Gemini 335L 分别拍同一目标做对比。']
+];
+const clamp = x => Math.max(0, Math.min(1, x));
+const ease = x => { const t = clamp(x); return t * t * (3 - 2 * t); };
+function box(x,y,w,h,fill,stroke='#29484b'){
+  context.beginPath(); context.roundRect(x,y,w,h,10); context.fillStyle=fill; context.fill();
+  if(stroke){context.strokeStyle=stroke; context.lineWidth=1; context.stroke();}
+}
+function text(s,x,y,size=17,col=white,weight=400){
+  context.font=weight+' '+size+'px "Microsoft YaHei UI","PingFang SC",system-ui';
+  context.fillStyle=col;context.fillText(s,x,y);
+}
+function line(x,y,X,Y,col='#2b5051',width=1){
+  context.beginPath();context.moveTo(x,y);context.lineTo(X,Y);context.lineWidth=width;context.strokeStyle=col;context.stroke();
+}
+function badge(s,x,y,w,tone=mint){
+  box(x,y,w,30,'#172f30');text(s,x+12,y+20,14,tone,700);
+}
+function checker(cx,cy,cell,angle=0,tilt=1){
+  context.save();context.translate(cx,cy);context.rotate(angle);context.transform(1,0,.16*(1-tilt),tilt,0,0);
+  context.fillStyle='#d8ded3';context.fillRect(-5.3*cell,-3.8*cell,10.6*cell,7.6*cell);
+  for(let r=0;r<7;r++)for(let c=0;c<10;c++){
+    context.fillStyle=(c+r)%2?'#edf0d9':'#12282d';context.fillRect((c-5)*cell,(r-3.5)*cell,cell,cell);
+  }
+  context.restore();
+}
+function backdrop(){
+  context.fillStyle='#0d2025';context.fillRect(0,0,960,430);
+  for(let i=0;i<960;i+=24)line(i,0,i,430,'#132b31');
+  for(let i=0;i<430;i+=24)line(0,i,960,i,'#132b31');
+}
+function object(x,y,w,h,tone){
+  context.fillStyle=tone;context.fillRect(x,y,w,h);
+  context.fillStyle='#ffffff28';context.beginPath();context.moveTo(x,y);context.lineTo(x+w,y);context.lineTo(x+w+16,y-13);context.lineTo(x+15,y-13);context.fill();
+  context.fillStyle='#0000002c';context.beginPath();context.moveTo(x+w,y);context.lineTo(x+w+16,y-13);context.lineTo(x+w+16,y+h-13);context.lineTo(x+w,y+h);context.fill();
+  for(let i=0;i<4;i++)line(x+9,y+13+i*10,x+w-11,y+13+i*10,'#0a171b55',2);
+}
+function realtime(t){
+  const cards=[[28,'左、右彩色图'],[336,'深度图'],[644,'可旋转彩色点云']];
+  for(const [x,name] of cards){box(x,42,288,315,'#122a30');text(name,x+16,73,18,white,700);}
+  for(let k=0;k<2;k++){
+    const y=105+k*108;box(45,y,253,93,'#0c1d23');
+    for(let i=1;i<4;i++)line(57,y+i*22,285,y+i*22,'#244348');
+    object(110+k*34,y+21,55,55,'#dd9f76');object(192+k*9,y+39,49,40,'#55a49d');
+    text(k?'右图':'左图',55,y+20,13,dim);
+  }
+  badge('左右视差',102,328,105);
+  box(353,105,254,200,'#0b1e30');
+  for(let j=0;j<20;j++)for(let i=0;i<25;i++){
+    const x=i-12,y=j-9,d=Math.sqrt(x*x+y*y*.6);
+    let tone=d<6?'#f6a66e':d<9?'#417995':'#1d3854';
+    if((i+j*7)%31===0)tone='#101e29';
+    context.globalAlpha=.66+.34*ease(t/2);context.fillStyle=tone;context.fillRect(357+i*10,108+j*9,9,8);
+  }
+  context.globalAlpha=1;badge('像素 → 深度（mm）',383,328,153);
+  box(661,105,254,200,'#0a1c23');
+  const a=t*.65+.38;const points=[];
+  for(let i=0;i<=19;i++)for(let j=0;j<=18;j++)for(let side=0;side<3;side++){
+    if((i*17+j*31+side)%13<2)continue;
+    const u=i/19-.5,v=j/18-.5;
+    const X=side===1?.5:u,Y=side===2?-.5:v,Z=side===0?-.5:side===1?u:v;
+    const x=Math.cos(a)*X+Math.sin(a)*Z,z=-Math.sin(a)*X+Math.cos(a)*Z;
+    points.push([788+x*125,206+Y*126+z*38,z,['#eea478','#79d7bd','#dce6b0'][side]]);
+  }
+  points.sort((a,b)=>b[2]-a[2]);
+  for(const [x,y,z,c] of points){context.fillStyle=c;context.globalAlpha=.70+.24*(1-z);context.fillRect(x,y,2,2);}
+  context.globalAlpha=1;badge('XYZ + RGB',721,328,117);
+  text('同一场景的三种输出',28,399,16,dim);
+}
+function sampling(t){
+  box(28,36,615,329,'#112a30');box(665,36,267,329,'#12292d');
+  text('棋盘在共同视野内移动',48,68,18,white,700);
+  box(55,89,562,237,'#0b2027');
+  line(336,100,336,313);line(69,209,602,209);
+  const poses=[[336,207,.0,1,16],[202,197,-.08,1,16],[480,199,.09,1,16],[330,143,-.12,.82,16],[351,255,.14,.8,16],[338,207,-.40,.7,19],[343,208,.34,.89,20]];
+  const idx=Math.min(poses.length-1,Math.floor(t/1.05)), u=ease((t%1.05)/.54);
+  const prior=poses[Math.max(0,idx-1)], next=poses[idx];
+  for(const [x,y] of poses.slice(0,idx)){context.fillStyle='#83e6c5';context.globalAlpha=.36;context.fillRect(x-3,y-3,6,6);}
+  context.globalAlpha=1;checker(...[0,1,4,2,3].map(i=>prior[i]+(next[i]-prior[i])*u));
+  text('采样覆盖提示',686,69,18,white,700);
+  for(const [i,label] of ['左右位置','上下位置','棋盘大小','倾斜姿态'].entries()){
+    const y=114+i*51;const f=clamp((t-i*.83)/3.8);text(label,686,y,15,dim);
+    box(686,y+8,185,11,'#203e43',null);if(f>0)box(686,y+8,185*f,11,mint,null);
+  }
+  badge('建议 15 对 · 20 mm/格',686,324,190);
+  text('左右画面都看全，棋盘停稳再采。',28,399,16,dim);
+}
+function review(t){
+  box(28,38,904,318,'#122a30');
+  const xs=[47,228,405,572,742], names=['图对','采样角点','单目内参','双目外参','校正验收'];
+  names.forEach((name,i)=>text(name,xs[i],79,17,white,700));
+  const rows=[['01 拟合','通过','通过','通过','未通过'],['16 留出','通过','未通过','通过','未通过'],['独立验收','通过','通过','通过','通过']];
+  rows.forEach((row,r)=>{
+    const y=101+r*68;box(45,y,870,53,r===2?'#1b3d37':'#0e232a',null);
+    row.forEach((value,i)=>{
+      const on=ease((t-r*.8-i*.19)/.35);context.globalAlpha=i===0?1:on;
+      text(value,xs[i]+(i?0:12),y+33,17,i===0?white:value==='通过'?mint:red,i===0?600:700);
+    });context.globalAlpha=1;
+  });
+  if(t>2.9){badge('验收门槛',47,320,95,amber);text('纵向 RMS ≤ 1 px    ·    P95 ≤ 2 px    ·    54/54 个角点可见',162,341,16,dim);}
+  text('红字能点开看数值。首页显示整轮结论。',28,399,16,dim);
+}
+function precision(t){
+  box(28,38,437,313,'#122a30');box(487,38,445,313,'#122a30');
+  text('已知距离测 Z',48,74,20,white,700);text('两台设备拍同一个目标',508,74,20,white,700);
+  const x=325-45*Math.sin(t*.75), y=168;
+  box(58,139,84,62,'#21464a');text('深度相机',69,176,15);
+  line(142,170,x,170,amber,2);line(x,110,x,238,mint,6);
+  text('平面目标',x-28,274,14,dim);text('用实测 Z 对照软件 Z',51,316,18,mint,700);
+  checker(600,180,15,-.08,.92);
+  box(727,108,67,142,'#263b43');line(727,173,794,173,amber,2);
+  text('棋盘五格',556,275,15,dim);text('手机宽度',725,275,15,dim);
+  badge('尺寸偏差、覆盖率与平面质量',516,304,290);
+  text('保存标定与采样来源，下次可以继续使用。',28,399,16,dim);
+}
+const scenes=[realtime,sampling,review,precision];
+let current=0, active=!matchMedia('(prefers-reduced-motion: reduce)').matches, last=null, chapter=-1;
+function render(){
+  const index=Math.min(3,Math.floor(current/8));
+  if(index!==chapter){
+    chapter=index;chapterLabel.textContent=chapters[index][0];explanation.textContent=chapters[index][1];
+    tabs.forEach((btn,i)=>{if(i===index)btn.setAttribute('aria-current','step');else btn.removeAttribute('aria-current');});
+  }
+  backdrop();scenes[index](current-index*8);
+  seek.value=current;timeLabel.value='0:'+String(Math.floor(current)).padStart(2,'0')+' / 0:32';
+  play.textContent=active?'暂停':current>=32?'重播':'播放';
+}
+function tick(now){
+  if(active && last!==null){current=Math.min(32,current+(now-last)/1000);if(current===32)active=false;}
+  last=now;render();requestAnimationFrame(tick);
+}
+seek.addEventListener('input',()=>{current=+seek.value;render();});
+play.addEventListener('click',()=>{if(current>=32)current=0;active=!active;render();});
+tabs.forEach((btn,index)=>btn.addEventListener('click',()=>{current=index*8;render();}));
+render();requestAnimationFrame(tick);
+</script>
+</body>
+</html>
