@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from time import monotonic
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import cv2
 import numpy as np
@@ -19,6 +19,7 @@ from fixed_stereo import (
     save_stereo_calibration, vertical_alignment,
 )
 import monocular
+from intro_video import IntroVideo
 from point_cloud_view import PointCloudView
 from stereo_precision import StereoPrecision, precision_summary
 from stereo_record import dataset_source, preferred_order, read_stereo_record, remember_calibration, startup_calibration
@@ -33,6 +34,7 @@ from stereo_troubleshooting import StereoTroubleshooting
 
 
 TARGET_PAIRS = 15
+INTRO_VIDEO = (Path(__file__).resolve().parents[1] / 'docs') / 'software-intro.mp4'
 MIN_PAIRS = monocular.MIN_VIEWS + 1
 COVERAGE_TIPS = ('把棋盘移到画面的另一侧', '把棋盘移到画面上方或下方',
                  '把棋盘拿近，让角点宽度约占画面的三分之一',
@@ -95,6 +97,7 @@ class StereoWorkbench:
         self.depth_tolerance = None
         self.precision_window = None
         self.comparison = None
+        self.intro = None
         self.scene = None
         self.lens_models = None
         self.relative_pose = None
@@ -149,6 +152,7 @@ class StereoWorkbench:
                   activebackground='#D9F5EE', activeforeground='#163A3A',
                   relief='flat', padx=16, pady=6, cursor='hand2',
                   command=lambda: self.pages.select(self.troubleshooting)).pack(side='right')
+        ttk.Button(header, text='软件介绍视频', command=self.show_intro).pack(side='right', padx=(0, 8))
         pages = self.pages = ttk.Notebook(base, style='Stereo.TNotebook')
         pages.pack(fill='both', expand=True)
         self.setup = ttk.Frame(pages, padding=10)
@@ -628,6 +632,15 @@ class StereoWorkbench:
         if self.precision_window is None or not self.precision_window.window.winfo_exists():
             self.precision_window = StereoPrecision(self, image_for_tk)
         self.precision_window.window.lift()
+
+    def show_intro(self):
+        if self.intro is None or not self.intro.window.winfo_exists():
+            try:
+                self.intro = IntroVideo(self.root, INTRO_VIDEO, image_for_tk)
+            except ValueError as error:
+                messagebox.showerror('软件介绍视频', str(error), parent=self.root)
+                return
+        self.intro.window.lift()
 
     def show_comparison(self):
         if self.comparison is None or not self.comparison.window.winfo_exists():
